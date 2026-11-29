@@ -1,0 +1,30 @@
+# Estate tier-A gate matrix (roadmap Part 3).
+# measurement plane). iai gates counter regressions (ADR-0022); machete
+# gates unused deps. Monthly cron catches ecosystem bitrot push/PR never see.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+  schedule:
+    - cron: "0 6 1 * *" # monthly bitrot
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    uses: WyattAu/engineering-standards/.github/workflows/rust-kit.yml@2ec741bd77ac1fb669d12783bdcd5bdae45dee23
+    with:
+      tier: a
+      all-features: true
+      miri: true
+      iai: true
+      machete: true
+      coverage-test-threads: "4"
