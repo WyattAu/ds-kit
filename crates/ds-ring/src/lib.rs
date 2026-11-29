@@ -3,8 +3,9 @@
 //!
 //! ds-kit roadmap Part 3.2: latency/sample history and cross-thread handoff
 //! both want bounded queues with zero steady-state allocation. This crate is
-//! the canonical leaf: every domain crate may depend on it (layering L1, no
-//! upward edges).
+//! the canonical leaf (layering L0: zero estate deps — any tier may depend
+//! on it; the A0 survey measured four crates duplicating ring mechanics to
+//! avoid upward edges).
 //!
 //! Hot path contract: no panics, no syscalls, and no allocation after
 //! construction — [`SampleRing`] never allocates at all, [`SpscRing`]
@@ -12,11 +13,11 @@
 //! reference lives in [`oracle`] and is kept forever for differential
 //! testing (ds-kit AGENTS.md).
 //!
-//! [`SpscRing`] is the estate's **sanctioned unsafe exception**: raw slot
-//! access into a `MaybeUninit` buffer behind `UnsafeCell`, with every block
-//! annotated with the acquire/release invariant it relies on and the whole
-//! protocol model-checked under `loom` (`tests/loom_spsc.rs`). [`SampleRing`]
-//! contains no unsafe code.
+//! [`SpscRing`] is the estate's **sanctioned unsafe exception**: `UnsafeCell`
+//! slots behind per-slot sequence atomics (Vyukov bounded-queue protocol),
+//! with every block annotated with the acquire/release invariant it relies
+//! on and the whole protocol model-checked under `loom`
+//! (`tests/loom_spsc.rs`). [`SampleRing`] contains no unsafe code.
 
 #![no_std]
 extern crate alloc;
@@ -24,14 +25,18 @@ extern crate alloc;
 // loom replaces the core atomics with modeled ones when the workspace runs
 // `RUSTFLAGS="--cfg loom" cargo test --test loom_spsc` (roadmap Part 3.2).
 #[cfg(not(loom))]
-use core::sync::atomic::{AtomicU64, Ordering};
+use alloc::sync::Arc;
+#[cfg(not(loom))]
+use core::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(loom)]
-use loom::sync::atomic::{AtomicU64, Ordering};
+use loom::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(loom)]
+use loom::sync::Arc;
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::fmt;
-use core::mem::MaybeUninit;
 
 /// The forever-oracle for differential testing: naive `Vec` + shift-on-pop
 /// spec forms, not optimized. Never deleted, never optimized.
@@ -200,190 +205,244 @@ impl<'a, T, const N: usize> Iterator for Iter<'a, T, N> {
 
 impl<T, const N: usize> ExactSizeIterator for Iter<'_, T, N> {}
 
-/// Lock-free single-producer/single-consumer ring with fixed capacity.
+/// Lock-free single-producer/single-consumer ring, fixed const capacity.
 ///
-/// The slot buffer is allocated exactly once in [`SpscRing::new`]; `push`,
-/// `pop`, and `len` never allocate or panic. Indices are monotonic `u64`s —
-/// the modern technique that needs no power-of-two capacity: slot =
-/// `index % capacity`, empty when `head == tail`, full when
-/// `tail - head == capacity`. `u64` indices cannot wrap within the lifetime
-/// of any process (2^64 single ops at 1 GHz is ~584 years), and
-/// `wrapping_*` keeps the arithmetic panic-free regardless.
+/// The design is the Vyukov bounded queue: every slot carries a sequence
+/// number, the cursors advance monotonically and index slots by mask
+/// (`CAP` must be a power of two, checked at compile time), and the two
+/// cursors sit on their own cache lines (`repr(align(64))`) so producer
+/// and consumer never false-share. The slot buffer is allocated exactly
+/// once in [`SpscRing::new`]; `try_push`, `try_pop`, and `len` never
+/// allocate or panic.
 ///
 /// # The sanctioned unsafe exception
 ///
-/// This is the estate's approved use of raw slot access: a `MaybeUninit`
-/// buffer behind `UnsafeCell`, synchronized by two atomics. The protocol
+/// This is the estate's approved use of raw slot access: `UnsafeCell`
+/// slots behind per-slot sequence atomics. The handoff edge is the
+/// standard acquire/release message-passing pair, zero `SeqCst`
 /// (model-checked under `loom` in `tests/loom_spsc.rs`):
 ///
-/// - **Producer** owns `tail`: reads it `Relaxed` (own index), writes the
-///   slot, then stores `tail + 1` with `Release`.
-/// - **Consumer** owns `head`: reads it `Relaxed` (own index), loads `tail`
-///   with `Acquire` — pairing with the producer's `Release` store so the
-///   slot write is visible before the read — then stores `head + 1` with
-///   `Release`.
-/// - **Slot reuse**: before overwriting a slot the producer loads `head`
-///   with `Acquire`, pairing with the consumer's `Release` store of `head`,
-///   so the consumer's earlier reads of that slot are complete.
-///
-/// Each slot is written at exactly one monotonic index and read at exactly
-/// one monotonic index, so the acquire/release pairs above are the only
-/// cross-thread ordering the protocol needs.
+/// - **Producer**: reads its cursor `Relaxed`, loads the slot sequence
+///   with `Acquire` (empty slot confirmed), writes the payload, stores
+///   `pos + 1` with `Release` (publish), then advances its own cursor
+///   `Relaxed`.
+/// - **Consumer**: mirror image — `Acquire` load of the sequence
+///   confirms a published value, takes the payload, stores
+///   `pos + CAP` with `Release` (slot reusable one lap later), advances
+///   its cursor `Relaxed`.
 ///
 /// # Single-producer / single-consumer contract
 ///
-/// `push` is the producer side, `pop` the consumer side: at most one thread
-/// may push and at most one thread may pop concurrently. Concurrent `push`es
-/// or concurrent `pop`s are a contract violation, not dynamically enforced —
-/// this is the documented cost of the sanctioned exception. Under contention
-/// either side may transiently observe a stale peer index and report
-/// full/empty one step late; the caller retries.
-pub struct SpscRing<T> {
-    /// Slot buffer of exactly `capacity` `MaybeUninit` entries. All access
-    /// goes through the acquire/release protocol documented above.
-    buf: UnsafeCell<Vec<MaybeUninit<T>>>,
-    /// Fixed slot count (usize widened; `0` is refused in `new`).
-    capacity: u64,
-    /// Consumer-owned index: next slot to pop (monotonic).
-    head: AtomicU64,
-    /// Producer-owned index: next slot to push (monotonic).
-    tail: AtomicU64,
+/// `try_push` is the producer side, `try_pop` the consumer side: at most
+/// one thread may push and at most one may pop concurrently. Concurrent
+/// `try_push`es or `try_pop`s are a contract violation, not dynamically
+/// enforced — the documented cost of the sanctioned exception. Both
+/// operations are lock-free: neither side ever blocks; a full ring
+/// hands the value back, an empty ring hands back [`None`], and the
+/// caller retries.
+pub struct SpscRing<T, const CAP: usize> {
+    /// Fixed slot count minus one (`CAP` is a power of two, checked at
+    /// compile time), so `pos & mask` replaces a modulo.
+    mask: usize,
+    /// Producer cursor (slots written), padded to its own cache line.
+    head: PaddedCursor,
+    /// Consumer cursor (slots read), padded to its own cache line.
+    tail: PaddedCursor,
+    /// One sequence-guarded slot per ring position; allocated once.
+    slots: Box<[Slot<T>]>,
 }
 
-// SAFETY: `push` runs on the producer only, `pop` on the consumer only
-// (struct doc). `T: Send` makes values safe to hand off between those two
-// threads; buffer access is mediated by the acquire/release protocol
+/// Pads a cursor to a full cache line so the producer and consumer
+/// cursors never share a line (false sharing would serialize the two
+/// threads on the hardware coherence protocol).
+#[repr(align(64))]
+#[derive(Default)]
+struct PaddedCursor(AtomicUsize);
+
+/// One ring slot: a sequence number guarding an `Option` payload.
+struct Slot<T> {
+    /// Lap counter: `pos` when empty and claimable, `pos + 1` when full,
+    /// `pos + CAP` after the consumer took the value (next lap).
+    sequence: AtomicUsize,
+    /// Payload; `None` exactly while the slot is logically empty.
+    value: UnsafeCell<Option<T>>,
+}
+
+// SAFETY: `try_push` runs on the producer only, `try_pop` on the consumer
+// only (struct doc). `T: Send` makes values safe to hand off between those
+// two threads; slot access is mediated by the acquire/release protocol
 // documented on [`SpscRing`] and model-checked under loom.
 #[allow(unsafe_code)] // sanctioned unsafe exception (crate docs, ds-kit AGENTS.md)
-unsafe impl<T: Send> Send for SpscRing<T> {}
+unsafe impl<T: Send, const CAP: usize> Send for SpscRing<T, CAP> {}
 
-// SAFETY: shared access is split by role — the producer writes only `tail`
-// and empty slots, the consumer reads only `head` and full slots, and the
-// acquire/release pairs on the two indices order every buffer access.
+// SAFETY: shared access is split by role — the producer writes only its
+// cursor and empty slots, the consumer reads only its cursor and full
+// slots, and the acquire/release pairs on the slot sequences order every
+// payload access.
 #[allow(unsafe_code)] // sanctioned unsafe exception (crate docs, ds-kit AGENTS.md)
-unsafe impl<T: Send> Sync for SpscRing<T> {}
+unsafe impl<T: Send, const CAP: usize> Sync for SpscRing<T, CAP> {}
 
-// SAFETY-free raw slot access lives inside this impl: `unsafe_code` is the
+// Raw slot access lives inside this impl: `unsafe_code` is the
 // estate-sanctioned exception (crate docs, ds-kit AGENTS.md) — every unsafe
-// block below carries its own SAFETY comment citing the acquire/release
-// protocol documented on [`SpscRing`], model-checked under loom.
+// block below carries its own SAFETY comment citing the sequence protocol
+// documented on [`SpscRing`], model-checked under loom.
 #[allow(unsafe_code)]
-impl<T> SpscRing<T> {
-    /// New ring with `capacity` slots; `None` for capacity `0` (a ring with
-    /// no slots can never hand anything off, so it is refused at
-    /// construction rather than made a permanent no-op). The only
+impl<T, const CAP: usize> SpscRing<T, CAP> {
+    /// New ring with `CAP` slots. Compile-time refusal of non-power-of-two
+    /// capacities (the mask indexing requires one) and of `CAP < 2`: with a
+    /// single slot the sequence protocol's two transitions (`pos + 1` on
+    /// write, `pos + CAP` on consume) collide on the same number, and the
+    /// producer would overwrite an unconsumed value (a lost update that a
+    /// lenient loom assertion cannot catch — the model found it). The only
     /// allocation in the ring's lifetime happens here.
     #[must_use]
-    pub fn new(capacity: usize) -> Option<Self> {
-        if capacity == 0 {
-            return None;
+    pub fn new() -> Self {
+        const {
+            assert!(
+                CAP.is_power_of_two() && CAP >= 2,
+                "SpscRing capacity must be a power of two >= 2 (CAP == 1 makes \
+                 the sequence protocol's write and consume transitions collide, \
+                 losing unconsumed values)"
+            );
         }
-        let buf: Vec<MaybeUninit<T>> = (0..capacity).map(|_| MaybeUninit::uninit()).collect();
-        Some(Self {
-            capacity: capacity as u64, // usize -> u64: widening, lossless
-            buf: UnsafeCell::new(buf),
-            head: AtomicU64::new(0),
-            tail: AtomicU64::new(0),
-        })
+        let slots = (0..CAP)
+            .map(|i| Slot {
+                sequence: AtomicUsize::new(i),
+                value: UnsafeCell::new(None),
+            })
+            .collect::<Vec<_>>();
+        Self {
+            mask: CAP - 1,
+            head: PaddedCursor::default(),
+            tail: PaddedCursor::default(),
+            slots: slots.into_boxed_slice(),
+        }
     }
 
-    /// Producer side: push one value. `Err(value)` when the ring is full
-    /// (transiently possible under contention — retry). Never allocates,
-    /// never panics.
-    ///
-    /// # Errors
-    ///
-    /// Returns `Err(value)` unchanged when the ring is full; the value is
-    /// not stored and the caller may retry or take it back.
-    pub fn push(&self, value: T) -> Result<(), T> {
-        let tail = self.tail.load(Ordering::Relaxed); // producer-owned index
-                                                      // Acquire pairs with the consumer's Release store of `head`: before
-                                                      // reusing a slot, the consumer's reads of it are complete.
-        let head = self.head.load(Ordering::Acquire);
-        if tail.wrapping_sub(head) >= self.capacity {
-            return Err(value);
+    /// Producer side: push one value, or hand it straight back when the
+    /// ring is full. Lock-free, never blocks, never allocates, never
+    /// panics. The returned `Some(value)` is unchanged and not stored.
+    #[must_use = "a full ring hands the value back: dropping it loses data"]
+    pub fn try_push(&self, value: T) -> Option<T> {
+        let pos = self.head.0.load(Ordering::Relaxed);
+        #[allow(clippy::indexing_slicing)] // pos & mask < CAP by construction
+        let slot = &self.slots[pos & self.mask];
+        // Acquire pairs with the consumer's Release store of `pos + CAP`:
+        // the previous occupant of this slot was fully read before reuse.
+        if slot.sequence.load(Ordering::Acquire) != pos {
+            return Some(value); // full
         }
-        // SAFETY: `slot = tail % capacity < capacity` and the buffer holds
-        // exactly `capacity` slots. `tail` is producer-owned and this exact
-        // monotonic index has never been written; `tail - head < capacity`
-        // (checked above, head Acquire-loaded) proves the previous occupant
-        // of this slot was already read by the consumer.
-        #[allow(clippy::cast_possible_truncation)] // slot < capacity <= usize::MAX
-        let slot = (tail % self.capacity) as usize;
-        // SAFETY: see above — in-bounds slot, never-written index, consumer
-        // has released the slot.
+        // SAFETY: sequence == pos means the slot is empty and exclusively
+        // claimable by the (single) producer.
         unsafe {
-            let buf = self.buf.get();
-            (*buf).as_mut_ptr().add(slot).write(MaybeUninit::new(value));
+            *slot.value.get() = Some(value);
         }
-        // Release publishes the slot write to the consumer's Acquire load
-        // of `tail`.
-        self.tail.store(tail.wrapping_add(1), Ordering::Release);
-        Ok(())
+        // Release publishes the payload write to the consumer's Acquire
+        // load of the sequence.
+        slot.sequence.store(pos.wrapping_add(1), Ordering::Release);
+        self.head.0.store(pos.wrapping_add(1), Ordering::Relaxed);
+        None
     }
 
-    /// Consumer side: pop the oldest value, or `None` when empty
-    /// (transiently possible under contention — retry). Never allocates,
-    /// never panics.
-    pub fn pop(&self) -> Option<T> {
-        let head = self.head.load(Ordering::Relaxed); // consumer-owned index
-                                                      // Acquire pairs with the producer's Release store of `tail`: the
-                                                      // slot write is visible before this read.
-        let tail = self.tail.load(Ordering::Acquire);
-        if head == tail {
-            return None;
-        }
-        // SAFETY: `slot = head % capacity < capacity` and the buffer holds
-        // exactly `capacity` slots. `head` is consumer-owned; this exact
-        // monotonic index was written once by the producer, whose Release
-        // store of `tail` is paired with the Acquire load above.
-        #[allow(clippy::cast_possible_truncation)] // slot < capacity <= usize::MAX
-        let slot = (head % self.capacity) as usize;
-        // SAFETY: see above — in-bounds slot of a fully-written value.
-        // `assume_init_read` moves the value out; the slot stays logically
-        // uninitialized until the producer rewrites it (slot-reuse rule).
-        let value = unsafe {
-            let buf = self.buf.get();
-            (*(*buf).as_ptr().add(slot)).assume_init_read()
-        };
-        // Release publishes the read to the producer's Acquire load of
-        // `head` (slot-reuse safety on the producer side).
-        self.head.store(head.wrapping_add(1), Ordering::Release);
-        Some(value)
-    }
-
-    /// Values currently in the ring (atomic snapshot: `head` is loaded
-    /// before `tail`, so the difference cannot underflow; the pair may lag
-    /// concurrent progress but never over-reports).
+    /// Consumer side: pop the oldest value, or [`None`] when empty.
+    /// Lock-free, never blocks, never allocates, never panics.
     #[must_use]
-    #[allow(clippy::cast_possible_truncation)] // len <= capacity <= usize::MAX
-    pub fn len(&self) -> usize {
-        let head = self.head.load(Ordering::Acquire);
-        let tail = self.tail.load(Ordering::Acquire);
-        tail.wrapping_sub(head) as usize
+    pub fn try_pop(&self) -> Option<T> {
+        let pos = self.tail.0.load(Ordering::Relaxed);
+        #[allow(clippy::indexing_slicing)] // pos & mask < CAP by construction
+        let slot = &self.slots[pos & self.mask];
+        // Acquire pairs with the producer's Release store of `pos + 1`:
+        // the payload write is visible before this read.
+        if slot.sequence.load(Ordering::Acquire) != pos + 1 {
+            return None; // empty
+        }
+        // SAFETY: sequence == pos + 1 means a value was published (release)
+        // and this (single) consumer owns the take.
+        let value = unsafe { (*slot.value.get()).take() };
+        // Release marks the slot reusable one lap later (pos + CAP).
+        slot.sequence
+            .store(pos.wrapping_add(CAP), Ordering::Release);
+        self.tail.0.store(pos.wrapping_add(1), Ordering::Relaxed);
+        value
     }
 
-    /// True when the ring holds no values (atomic snapshot, see [`len`]).
+    /// Approximate occupancy. `Relaxed` loads, so the pair may lag
+    /// concurrent progress; a hint, never a correctness input.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.head
+            .0
+            .load(Ordering::Relaxed)
+            .wrapping_sub(self.tail.0.load(Ordering::Relaxed))
+    }
+
+    /// True when the ring appears empty (see [`len`](Self::len)).
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 }
 
-impl<T> fmt::Debug for SpscRing<T> {
+impl<T, const CAP: usize> Default for SpscRing<T, CAP> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T, const CAP: usize> fmt::Debug for SpscRing<T, CAP> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Contents are never printed: reading slots here would race the
         // producer/consumer roles and need unsafe.
         f.debug_struct("SpscRing")
+            .field("cap", &CAP)
             .field("len", &self.len())
             .finish()
     }
 }
 
-impl<T> Drop for SpscRing<T> {
-    fn drop(&mut self) {
-        // Remaining values drop in FIFO order; each `pop` advances `head`
-        // so the `MaybeUninit` buffer drops afterwards without double-drop.
-        while self.pop().is_some() {}
+/// Pair a ring with its two ends for handing to separate threads. The
+/// ring itself lives in an `Arc`; the handles are the only way the two
+/// threads reach it, which documents the SPSC contract at the type level.
+#[must_use]
+pub fn channel<T, const CAP: usize>() -> (SpscSender<T, CAP>, SpscReceiver<T, CAP>) {
+    let ring = Arc::new(SpscRing::new());
+    (
+        SpscSender {
+            ring: Arc::clone(&ring),
+        },
+        SpscReceiver { ring },
+    )
+}
+
+/// Producer handle: the only way to `try_push` into a [`channel`] ring.
+pub struct SpscSender<T, const CAP: usize> {
+    ring: Arc<SpscRing<T, CAP>>,
+}
+
+impl<T, const CAP: usize> SpscSender<T, CAP> {
+    /// Enqueues without blocking; `Err(value)` when full.
+    ///
+    /// # Errors
+    /// Returns the value back when the ring is full (lock-free bound).
+    #[inline]
+    pub fn send(&self, value: T) -> Result<(), T> {
+        match self.ring.try_push(value) {
+            None => Ok(()),
+            Some(back) => Err(back),
+        }
+    }
+}
+
+/// Consumer handle: the only way to `try_pop` from a [`channel`] ring.
+pub struct SpscReceiver<T, const CAP: usize> {
+    ring: Arc<SpscRing<T, CAP>>,
+}
+
+impl<T, const CAP: usize> SpscReceiver<T, CAP> {
+    /// Dequeues without blocking; [`None`] when empty.
+    #[inline]
+    #[must_use]
+    pub fn recv(&self) -> Option<T> {
+        self.ring.try_pop()
     }
 }

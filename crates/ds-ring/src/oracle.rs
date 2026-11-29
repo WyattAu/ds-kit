@@ -84,7 +84,9 @@ pub struct OracleSpsc<T> {
 
 impl<T> OracleSpsc<T> {
     /// New empty oracle queue with `capacity` slots; `None` for capacity
-    /// `0`, mirroring [`crate::SpscRing::new`].
+    /// `0` (the real ring refuses `CAP < 2` at compile time — power of two
+    /// and the CAP-1 sequence collision — so the oracle's runtime bound
+    /// only needs to stay positive and generous).
     #[must_use]
     pub fn new(capacity: usize) -> Option<Self> {
         if capacity == 0 {
@@ -97,8 +99,8 @@ impl<T> OracleSpsc<T> {
         }
     }
 
-    /// Push one value; `Err(value)` when full, mirroring
-    /// [`crate::SpscRing::push`].
+    /// Push one value; `Err(value)` when full — the push-back-on-full
+    /// contract the real ring's `try_push` mirrors as `Some(value)`.
     ///
     /// # Errors
     ///
@@ -113,8 +115,8 @@ impl<T> OracleSpsc<T> {
         }
     }
 
-    /// Pop the oldest value, or `None` when empty, mirroring
-    /// [`crate::SpscRing::pop`].
+    /// Pop the oldest value, or `None` when empty — the FIFO contract the
+    /// real ring's `try_pop` must reproduce.
     pub fn pop(&mut self) -> Option<T> {
         if self.buf.is_empty() {
             None

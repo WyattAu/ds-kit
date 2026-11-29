@@ -4,17 +4,12 @@
 //! Run on stable with:
 //! `RUSTFLAGS="--cfg loom" cargo test --test loom_spsc --release`
 //!
-//! The model is deliberately tiny (capacity 2-3, three items) and contains
-//! **no spin loops**: loom's default branch budget (1,000) is far below
-//! what retry-spinning explores, and spin iterations are not preemptions,
-//! so `preemption_bound` cannot bound them either. Instead both threads run
-//! bounded op counts — unhandoffed values fall through to a sequential
-//! drain after `join`, and the assertion is unconditional: across
-//! consumer + drain the ring must deliver exactly `0, 1, 2` in order.
-//! Capacity 2 with three items forces slot reuse (the producer overwrites
-//! a slot the consumer already read — the acquire/release handoff the
-//! crate's SAFETY comments cite); capacity 3 exercises the
-//! non-power-of-two modulo path.
+//! The model is deliberately tiny (capacity 1-2) and contains **no spin
+//! loops**: loom's default branch budget (1,000) is far below what
+//! retry-spinning explores, and spin iterations are not preemptions, so
+//! `preemption_bound` cannot bound them either. Both threads run bounded
+//! op counts; unhandoffed values fall through to a sequential drain after
+//! `join`, and the assertions are unconditional.
 #![forbid(unsafe_code)]
 // Tests may panic on failure; the lib target keeps every deny.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -24,13 +19,13 @@
 fn sequential_smoke() {
     // Without loom, at least check the single-threaded FIFO path.
     use ds_ring::SpscRing;
-    let ring = SpscRing::<u64>::new(2).unwrap();
-    assert!(ring.push(1).is_ok());
-    assert!(ring.push(2).is_ok());
-    assert_eq!(ring.push(3), Err(3));
-    assert_eq!(ring.pop(), Some(1));
-    assert_eq!(ring.pop(), Some(2));
-    assert_eq!(ring.pop(), None);
+    let ring = SpscRing::<u64, 2>::new();
+    assert_eq!(ring.try_push(1), None);
+    assert_eq!(ring.try_push(2), None);
+    assert_eq!(ring.try_push(3), Some(3), "full ring hands the value back");
+    assert_eq!(ring.try_pop(), Some(1));
+    assert_eq!(ring.try_pop(), Some(2));
+    assert_eq!(ring.try_pop(), None);
     assert!(ring.is_empty());
 }
 
@@ -40,10 +35,6 @@ mod model {
     use loom::model::Builder;
     use loom::sync::Arc;
     use loom::thread;
-
-    /// The producer pushes exactly these many values, in order, each once;
-    /// consumer + post-join drain must deliver exactly `0..ITEMS` in order.
-    const ITEMS: u64 = 3;
 
     /// Bounded-model-check harness: explores every interleaving with up to
     /// `preemptions` preemptions. A protocol bug in this ring needs at most
@@ -56,103 +47,125 @@ mod model {
         builder.check(f);
     }
 
-    /// Collect up to `attempts` pops (bounded: no spinning).
-    fn pop_some(ring: &SpscRing<u64>, attempts: usize) -> Vec<u64> {
-        let mut received = Vec::new();
-        for _ in 0..attempts {
-            if let Some(value) = ring.pop() {
-                received.push(value);
-            }
-        }
-        received
+    /// FIFO handoff: in every interleaving where values exist, the consumer
+    /// observes them in producer order (the acquire/release handoff edge).
+    #[test]
+    fn spsc_handoff_order() {
+        check_with(3, || {
+            let ring: Arc<SpscRing<u8, 2>> = Arc::new(SpscRing::new());
+            let producer = Arc::clone(&ring);
+            let consumer = Arc::clone(&ring);
+
+            let p = thread::spawn(move || {
+                producer.try_push(1);
+                producer.try_push(2);
+            });
+            let c = thread::spawn(move || {
+                let first = consumer.try_pop();
+                let second = consumer.try_pop();
+                (first, second)
+            });
+            p.join().expect("producer");
+            let (first, second) = c.join().expect("consumer");
+            // Whatever the consumer received must be a PREFIX of the
+            // produced order [1, 2] — pops may precede pushes entirely
+            // (None, None), land between them ([1]), or follow both
+            // ([1, 2]). Anything else (a lone 2, a duplicate 1) is a
+            // protocol violation.
+            let got: Vec<u8> = [first, second].into_iter().flatten().collect();
+            assert!(
+                got == [1] || got == [1, 2] || got.is_empty(),
+                "received {got:?}: not a prefix of [1, 2]"
+            );
+        });
     }
 
-    /// Drain everything remaining, single-threaded after `join`.
-    fn drain(ring: &SpscRing<u64>) -> Vec<u64> {
-        let mut rest = Vec::new();
-        while let Some(value) = ring.pop() {
-            rest.push(value);
-        }
-        rest
+    /// Backpressure: a full ring hands the value back unchanged, and the
+    /// consumer still receives the oldest accepted value. CAP 2 (CAP == 1
+    /// is refused at compile time: its sequence protocol collides — see
+    /// [`SpscRing::new`]).
+    #[test]
+    fn spsc_full_backpressure() {
+        check_with(2, || {
+            let ring: Arc<SpscRing<u32, 2>> = Arc::new(SpscRing::new());
+            let producer = Arc::clone(&ring);
+            let consumer = Arc::clone(&ring);
+
+            let p = thread::spawn(move || {
+                assert_eq!(producer.try_push(7), None, "empty ring accepts");
+                // The second push may or may not fit depending on the
+                // consumer's progress; if full, the value comes back.
+                let _ = producer.try_push(8);
+            });
+            let c = thread::spawn(move || consumer.try_pop());
+            p.join().expect("producer");
+            let popped = c.join().expect("consumer");
+            // The pop may precede both pushes (None) or follow any prefix
+            // of them — and a single pop always takes the OLDEST slot, so
+            // it observes 7 whenever anything was accepted. 8 would mean 7
+            // was overwritten before being read: a lost update.
+            assert!(
+                popped.is_none() || popped == Some(7),
+                "unexpected value {popped:?} (8 would be a lost update of 7)"
+            );
+        });
     }
 
-    /// Capacity 2: the third push must reuse slot 0 after the consumer's
-    /// head store released it (slot-reuse ordering, non-pow2 wraparound).
-    /// The producer's first two pushes cannot block (empty start, cap 2);
-    /// the third value is retried a bounded number of times, any carry
-    /// returns through `join`, and the post-join finisher makes progress
-    /// unconditionally (the ring is non-empty whenever the push fails, so
-    /// one pop frees a slot) — no unbounded spinning anywhere.
+    /// No loss, no duplication: capacity 2 with three items forces slot
+    /// reuse (the producer overwrites a slot the consumer already read —
+    /// the sequence-lap handoff the SAFETY comments cite). Bounded retry:
+    /// values that come back are re-offered up to 8 times, then carried
+    /// through `join` into a single-threaded finisher.
     #[test]
     fn spsc_capacity_two_no_loss_no_dup() {
-        const CAP: usize = 2;
         check_with(3, || {
-            let ring = Arc::new(SpscRing::<u64>::new(CAP).expect("cap 2 > 0"));
+            let ring = Arc::new(SpscRing::<u64, 2>::new());
             let producer_ring = Arc::clone(&ring);
             let consumer_ring = Arc::clone(&ring);
 
             let producer = thread::spawn(move || {
-                assert!(producer_ring.push(0).is_ok(), "empty ring accepts");
-                assert!(producer_ring.push(1).is_ok(), "half-full ring accepts");
-                let mut pending = Some(2_u64);
+                assert_eq!(producer_ring.try_push(0), None, "empty ring accepts");
+                let mut pending = vec![1_u64, 2_u64];
                 for _ in 0..8 {
-                    match pending.take() {
-                        None => break,
-                        Some(value) => {
-                            if let Err(back) = producer_ring.push(value) {
-                                pending = Some(back);
-                            }
+                    let Some(value) = pending.first().copied() else {
+                        break;
+                    };
+                    match producer_ring.try_push(value) {
+                        None => {
+                            pending.remove(0);
+                        }
+                        Some(back) => {
+                            pending[0] = back;
                         }
                     }
                 }
                 pending
             });
-            let consumer = thread::spawn(move || pop_some(&consumer_ring, 8));
+            let consumer = thread::spawn(move || {
+                let mut received = Vec::new();
+                for _ in 0..8 {
+                    if let Some(value) = consumer_ring.try_pop() {
+                        received.push(value);
+                    }
+                }
+                received
+            });
 
             let pending = producer.join().expect("producer thread panicked");
             let mut received = consumer.join().expect("consumer thread panicked");
-            if let Some(value) = pending {
-                // Single-threaded finishing loop: `push` only fails while
-                // the ring is full, and then `pop` succeeds, so each pass
-                // makes progress; the popped oldest stays ahead of `value`
-                // in `received`, preserving global FIFO order.
-                while ring.push(value).is_err() {
-                    if let Some(older) = ring.pop() {
+            // Single-threaded finishing loop: `try_push` only fails while
+            // the ring is full, and then `try_pop` succeeds, so each pass
+            // makes progress and FIFO order is preserved.
+            for value in pending {
+                while ring.try_push(value).is_some() {
+                    if let Some(older) = ring.try_pop() {
                         received.push(older);
                     }
                 }
             }
-            received.extend(drain(&ring));
-            assert_eq!(
-                received,
-                vec![0, 1, 2],
-                "SPSC handoff lost, duplicated, or reordered values"
-            );
-        });
-    }
-
-    /// Capacity 3: fills exactly without slot reuse and proves the modern
-    /// u64-modulo indexing needs no power-of-two capacity. The producer
-    /// never blocks (cap 3, three items); the consumer makes bounded
-    /// attempts; the drain catches whatever was left.
-    #[test]
-    fn spsc_capacity_three_non_pow2() {
-        const CAP: usize = 3;
-        check_with(2, || {
-            let ring = Arc::new(SpscRing::<u64>::new(CAP).expect("cap 3 > 0"));
-            let producer_ring = Arc::clone(&ring);
-            let consumer_ring = Arc::clone(&ring);
-
-            let producer = thread::spawn(move || {
-                for i in 0..ITEMS {
-                    assert!(producer_ring.push(i).is_ok(), "cap 3 never fills");
-                }
-            });
-            let consumer = thread::spawn(move || pop_some(&consumer_ring, 6));
-
-            producer.join().expect("producer thread panicked");
-            let mut received = consumer.join().expect("consumer thread panicked");
-            received.extend(drain(&ring));
+            while let Some(value) = ring.try_pop() {
+                received.push(value);
+            }
             assert_eq!(
                 received,
                 vec![0, 1, 2],

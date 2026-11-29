@@ -20,11 +20,11 @@ fn full_sample_ring() -> SampleRing<u64, CAP> {
     ring
 }
 
-/// `SpscRing` pre-filled to capacity.
-fn full_spsc_ring() -> SpscRing<u64> {
-    let ring = SpscRing::<u64>::new(CAP).expect("CAP > 0");
+/// `SpscRing` pre-filled to capacity (`CAP` is a power of two).
+fn full_spsc_ring() -> SpscRing<u64, CAP> {
+    let ring = SpscRing::<u64, CAP>::new();
     for i in 0..CAP as u64 {
-        ring.push(i).expect("fill loop cannot exceed capacity");
+        assert_eq!(ring.try_push(i), None, "fill loop cannot exceed capacity");
     }
     ring
 }
@@ -56,10 +56,13 @@ fn bench_sample_ring_push_evict(mut ring: SampleRing<u64, CAP>) -> u64 {
 
 #[library_benchmark]
 #[benches::full(full_spsc_ring())]
-fn bench_spsc_push_pop(ring: SpscRing<u64>) -> u64 {
-    ring.push(black_box(1))
-        .expect("pop keeps the ring below capacity");
-    ring.pop()
+fn bench_spsc_push_pop(ring: SpscRing<u64, CAP>) -> u64 {
+    assert_eq!(
+        ring.try_push(black_box(1)),
+        None,
+        "pop keeps the ring below capacity"
+    );
+    ring.try_pop()
         .expect("the value pushed one line ago is present")
 }
 

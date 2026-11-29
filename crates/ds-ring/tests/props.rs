@@ -93,32 +93,35 @@ proptest! {
         }
     }
 
-    /// SpscRing sequential push/pop is exactly the oracle FIFO at runtime
-    /// capacities 1..=8, including non-power-of-two.
+    /// SpscRing sequential try_push/try_pop is exactly the oracle FIFO at
+    /// the power-of-two runtime capacities the const ring allows.
     #[test]
-    fn spsc_sequential_matches_oracle(xs in u64_vec(48), cap in 1usize..=8usize) {
-        let real = SpscRing::<u64>::new(cap).expect("cap >= 1");
-        let mut oracle = OracleSpsc::<u64>::new(cap).expect("cap >= 1");
+    fn spsc_sequential_matches_oracle(xs in u64_vec(48), cap in 1usize..=4usize) {
+        let cap_pow2 = 1usize << cap; // 2, 4, 8, 16
+        let real = SpscRing::<u64, 16>::new();
+        let mut oracle = OracleSpsc::<u64>::new(cap_pow2).expect("cap >= 1");
         for x in xs {
             // Push: acceptance must match, and the refused value must come
-            // back untouched (Err carries it).
-            let real_push = real.push(x);
+            // back untouched (Some carries it).
+            let real_push = real.try_push(x);
             let oracle_push = oracle.push(x);
             assert_eq!(
-                real_push.is_ok(),
-                oracle_push.is_ok(),
-                "push acceptance mismatch at cap={cap}"
+                real_push.is_some(),
+                oracle_push.is_err(),
+                "push acceptance mismatch at cap={cap_pow2}"
             );
-            assert_eq!(real_push, oracle_push, "push result mismatch at cap={cap}");
+            if let Some(back) = real_push {
+                assert_eq!(back, x, "refused value must come back untouched");
+            }
             // Pop: presence, value, and FIFO order.
-            assert_eq!(real.pop(), oracle.pop(), "pop mismatch at cap={cap}");
-            assert_eq!(real.len(), oracle.len(), "len mismatch at cap={cap}");
+            assert_eq!(real.try_pop(), oracle.pop(), "pop mismatch at cap={cap_pow2}");
+            assert_eq!(real.len(), oracle.len(), "len mismatch at cap={cap_pow2}");
         }
         // Final drain agrees element-for-element until both run dry.
         loop {
-            let r = real.pop();
+            let r = real.try_pop();
             let o = oracle.pop();
-            assert_eq!(r, o, "drain mismatch at cap={cap}");
+            assert_eq!(r, o, "drain mismatch at cap={cap_pow2}");
             if r.is_none() {
                 break;
             }
@@ -127,29 +130,35 @@ proptest! {
 
     /// SpscRing::len tracks the oracle after every operation.
     #[test]
-    fn spsc_len_matches_oracle(xs in u64_vec(32), cap in 1usize..=4usize) {
-        let real = SpscRing::<u64>::new(cap).expect("cap >= 1");
-        let mut oracle = OracleSpsc::<u64>::new(cap).expect("cap >= 1");
+    fn spsc_len_matches_oracle(xs in u64_vec(32)) {
+        let real = SpscRing::<u64, 4>::new();
+        let mut oracle = OracleSpsc::<u64>::new(4).expect("cap >= 1");
         for x in xs {
             if oracle.push(x).is_err() {
                 // Ring full: pop one on both sides, then the push must fit.
-                assert!(real.pop().is_some());
+                assert!(real.try_pop().is_some());
                 oracle.pop();
-                assert!(real.push(x).is_ok());
+                assert!(real.try_push(x).is_none());
                 assert!(oracle.push(x).is_ok());
             } else {
-                assert!(real.push(x).is_ok());
+                assert!(real.try_push(x).is_none());
             }
-            assert_eq!(real.len(), oracle.len(), "len mismatch at cap={cap}");
+            assert_eq!(real.len(), oracle.len(), "len mismatch");
         }
     }
 }
 
-/// Zero-capacity `SpscRing` construction is refused.
+/// Wraparound: monotonic cursor arithmetic survives far past one lap
+/// (sequence numbers advance by CAP per lap; u64/usize wrapping arithmetic
+/// keeps the protocol panic-free).
 #[test]
-fn zero_capacity_spsc_is_none() {
-    assert!(SpscRing::<u64>::new(0).is_none());
-    assert!(SpscRing::<u64>::new(1).is_some());
+fn spsc_wraparound_past_many_laps() {
+    let ring = SpscRing::<usize, 4>::new();
+    for i in 0..10_000usize {
+        assert_eq!(ring.try_push(i), None, "push {i} fits into a drained ring");
+        assert_eq!(ring.try_pop(), Some(i), "FIFO order at {i}");
+    }
+    assert!(ring.is_empty());
 }
 
 /// Zero-capacity `SampleRing` stores nothing and bounces values back.

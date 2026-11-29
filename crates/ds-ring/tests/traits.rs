@@ -58,11 +58,10 @@ fn oracle_into_iterator_matches_buffer_order() {
     assert_eq!(collected, vec![1, 2]);
 }
 
-/// Capacity 0 has no ring at all, in the oracle exactly as in the real
-/// structure; `is_empty` tracks the live count.
+/// The oracle's `is_empty` tracks the live count (mirrors the real ring's
+/// approximate snapshot when the thread is quiescent).
 #[test]
-fn oracle_spsc_zero_capacity_and_is_empty() {
-    assert!(OracleSpsc::<u32>::new(0).is_none());
+fn oracle_spsc_is_empty() {
     let mut q = OracleSpsc::<u32>::new(2).expect("capacity 2");
     assert!(q.is_empty());
     q.push(1).expect("fits");
@@ -73,9 +72,9 @@ fn oracle_spsc_zero_capacity_and_is_empty() {
 /// (it must not dereference the ring's raw storage).
 #[test]
 fn spsc_ring_debug_reports_len() {
-    let ring = SpscRing::<u32>::new(4).expect("capacity 4");
-    ring.push(1).expect("not full");
-    ring.push(2).expect("not full");
+    let ring = SpscRing::<u32, 4>::new();
+    assert_eq!(ring.try_push(1), None, "not full");
+    assert_eq!(ring.try_push(2), None, "not full");
     let rendered = format!("{ring:?}");
     assert!(rendered.contains("SpscRing"), "{rendered}");
     assert!(rendered.contains("len: 2"), "{rendered}");
