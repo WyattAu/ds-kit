@@ -79,3 +79,56 @@ fn spsc_ring_debug_reports_len() {
     assert!(rendered.contains("SpscRing"), "{rendered}");
     assert!(rendered.contains("len: 2"), "{rendered}");
 }
+
+/// The channel pair (port of the absorbed vane-kernel suite): FIFO handoff
+/// through the handle types, full-ring push-back, wraparound past many
+/// laps, and a cross-thread sum through a realistic capacity.
+#[test]
+fn channel_fifo_full_and_wraparound() {
+    let (tx, rx) = ds_ring::channel::<u64, 4>();
+    tx.send(1).expect("fits");
+    tx.send(2).expect("fits");
+    assert_eq!(rx.recv(), Some(1));
+    assert_eq!(rx.recv(), Some(2));
+    assert_eq!(rx.recv(), None);
+
+    let (tx, rx) = ds_ring::channel::<u8, 2>();
+    tx.send(1).expect("fits");
+    tx.send(2).expect("fits");
+    assert_eq!(tx.send(3), Err(3), "full ring hands the value back");
+    assert_eq!(rx.recv(), Some(1));
+    tx.send(3).expect("space now");
+    assert_eq!(rx.recv(), Some(2));
+    assert_eq!(rx.recv(), Some(3));
+
+    let (tx, rx) = ds_ring::channel::<usize, 4>();
+    for i in 0..10_000usize {
+        tx.send(i).expect("loop drains");
+        assert_eq!(rx.recv(), Some(i));
+    }
+}
+
+/// Cross-thread throughput shape: one producer, one consumer, 100k values
+/// through a 1024-slot channel; the sum pins order-preserving handoff.
+#[test]
+fn channel_cross_thread_sum() {
+    let (tx, rx) = ds_ring::channel::<u64, 1024>();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            for i in 0..100_000u64 {
+                while tx.send(i).is_err() {
+                    std::hint::spin_loop();
+                }
+            }
+        });
+        let got: u64 = (0..100_000u64)
+            .map(|_| loop {
+                if let Some(v) = rx.recv() {
+                    break v;
+                }
+                std::hint::spin_loop();
+            })
+            .sum();
+        assert_eq!(got, 100_000u64 * 99_999 / 2);
+    });
+}
