@@ -65,7 +65,7 @@ fn oracle_spsc_zero_capacity_and_is_empty() {
     assert!(OracleSpsc::<u32>::new(0).is_none());
     let mut q = OracleSpsc::<u32>::new(2).expect("capacity 2");
     assert!(q.is_empty());
-    q.push(1);
+    q.push(1).expect("fits");
     assert!(!q.is_empty());
 }
 
