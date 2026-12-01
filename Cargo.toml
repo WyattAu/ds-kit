@@ -28,6 +28,7 @@ module_name_repetitions = "allow"
 multiple_crate_versions = "allow"
 
 [workspace.dependencies]
+bytemuck = "1"
 proptest = "1"
 iai-callgrind = "0.14"
 loom = "0.7"

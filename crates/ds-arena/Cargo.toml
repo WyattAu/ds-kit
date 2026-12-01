@@ -1,0 +1,25 @@
+[package]
+name = "ds-arena"
+description = "Region (bump) arena with a hard byte budget: no per-object free, reset reclaims, allocation cannot exceed the budget"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+bytemuck = "1"
+
+[dev-dependencies]
+proptest.workspace = true
+iai-callgrind.workspace = true
+
+[lints]
+workspace = true
+
+[package.metadata.layers]
+tier = "L0" # zero estate deps: leaf position
+
+[package.metadata.notes]
+hot-path = "no panics, no allocation except chunk growth up to the budget, no syscalls"
+purpose = "roadmap P-3: the payload-lifetime arena pipe-kit consumes (ADR-0025)"
