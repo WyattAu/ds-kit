@@ -209,3 +209,6 @@ impl Arena {
         self.live = 0;
     }
 }
+
+#[cfg(kani)]
+mod verify;
