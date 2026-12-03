@@ -257,3 +257,6 @@ impl<T, const CAP: usize> Default for MpmcQueue<T, CAP> {
         Self::new()
     }
 }
+
+#[cfg(kani)]
+mod verify;
