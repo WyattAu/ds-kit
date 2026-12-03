@@ -446,3 +446,6 @@ impl<T, const CAP: usize> SpscReceiver<T, CAP> {
         self.ring.try_pop()
     }
 }
+
+#[cfg(kani)]
+mod verify;
