@@ -109,7 +109,10 @@ fn spsc_wraparound_two_laps_stay_in_range() {
             ring.len() <= 4,
             "occupancy must never exceed CAP across laps"
         );
-        assert!(ring.try_push(i).is_none(), "push after pop must be accepted");
+        assert!(
+            ring.try_push(i).is_none(),
+            "push after pop must be accepted"
+        );
         assert_eq!(
             ring.try_pop(),
             Some(i),
@@ -117,7 +120,10 @@ fn spsc_wraparound_two_laps_stay_in_range() {
         );
     }
     assert!(ring.try_pop().is_none(), "two balanced laps must end empty");
-    assert!(ring.is_empty(), "len accounting must agree after wraparound");
+    assert!(
+        ring.is_empty(),
+        "len accounting must agree after wraparound"
+    );
 }
 
 /// P4: up to CAP symbolic pushes — `iter` walks exactly the live

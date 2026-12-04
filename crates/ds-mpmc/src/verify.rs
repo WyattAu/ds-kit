@@ -70,11 +70,7 @@ fn mpmc_full_backpressure_and_fifo_drain() {
         Some(0xDEAD),
         "a full queue must hand the unchanged value back"
     );
-    assert_eq!(
-        q.len(),
-        4,
-        "a rejected push must not change the accounting"
-    );
+    assert_eq!(q.len(), 4, "a rejected push must not change the accounting");
     for x in vals {
         assert_eq!(q.try_pop(), Some(x), "drain must be FIFO");
     }
@@ -91,10 +87,7 @@ fn mpmc_full_backpressure_and_fifo_drain() {
 fn mpmc_wraparound_two_laps_stay_in_range() {
     let q = MpmcQueue::<u64, 4>::new();
     for i in 0u64..8 {
-        assert!(
-            q.len() <= 4,
-            "occupancy must never exceed CAP across laps"
-        );
+        assert!(q.len() <= 4, "occupancy must never exceed CAP across laps");
         assert!(q.try_push(i).is_none(), "push after pop must be accepted");
         assert_eq!(
             q.try_pop(),

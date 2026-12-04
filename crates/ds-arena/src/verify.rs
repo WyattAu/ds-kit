@@ -67,10 +67,7 @@ fn alloc_refusal_contract() {
     let carved = arena.alloc(len, align);
     match carved {
         None => {
-            assert!(
-                refused,
-                "alloc must honor every valid in-budget request"
-            );
+            assert!(refused, "alloc must honor every valid in-budget request");
         }
         Some(slice) => {
             assert!(
@@ -122,11 +119,7 @@ fn budget_is_hard_and_live_accounts() {
     let align_b = [1, 2, 4, 8][s4];
     let carved_b = arena.alloc(len_b, align_b);
     if carved_b.is_none() {
-        assert_eq!(
-            arena.live(),
-            live,
-            "a refused alloc must not bump live"
-        );
+        assert_eq!(arena.live(), live, "a refused alloc must not bump live");
     } else {
         live += len_b;
     }
