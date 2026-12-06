@@ -1,0 +1,16 @@
+# ds-kit
+
+> . Part of the WyattAu estate: https://wyattsnotes.wyattau.com
+
+## Crates
+
+- [ds-ring](https://docs.rs/ds-ring): v?, 
+- [ds-arena](https://docs.rs/ds-arena): v0.2.0, Region (bump) arena with a hard byte budget: no per-object free, reset reclaims, allocation cannot exceed the budget
+- [ds-mpmc](https://docs.rs/ds-mpmc): v?, 
+
+## Docs
+
+- [ds-kit site](https://ds-kit.wyattau.com/)
+- [Source](https://github.com/WyattAu/ds-kit)
+- [Wyatt's Notes hub](https://wyattsnotes.wyattau.com/)
+- [Estate tools](https://tools.wyattau.com/)
