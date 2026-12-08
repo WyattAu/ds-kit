@@ -1,12 +1,12 @@
 # ds-kit
 
-> . Part of the WyattAu estate: https://wyattsnotes.wyattau.com
+> Fixed-capacity ring buffers: sample/latency ring and SPSC, loom-tested. Part of the WyattAu estate: https://wyattsnotes.wyattau.com
 
 ## Crates
 
-- [ds-ring](https://docs.rs/ds-ring): v?, 
+- [ds-ring](https://docs.rs/ds-ring): v0.2.0, Fixed-capacity ring buffers: sample/latency ring and SPSC, loom-tested
 - [ds-arena](https://docs.rs/ds-arena): v0.2.0, Region (bump) arena with a hard byte budget: no per-object free, reset reclaims, allocation cannot exceed the budget
-- [ds-mpmc](https://docs.rs/ds-mpmc): v?, 
+- [ds-mpmc](https://docs.rs/ds-mpmc): v0.2.0, Bounded multi-producer multi-consumer queue (Vyukov sequence protocol): the sanctioned unsafe exception, loom-modeled
 
 ## Docs
 
