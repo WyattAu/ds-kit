@@ -4,6 +4,15 @@
 [cargo-vet]
 version = "0.10"
 
+[policy.ds-arena]
+audit-as-crates-io = true
+
+[policy.ds-mpmc]
+audit-as-crates-io = true
+
+[policy.ds-ring]
+audit-as-crates-io = true
+
 [[exemptions.aho-corasick]]
 version = "1.1.5"
 criteria = "safe-to-deploy"
@@ -75,6 +84,18 @@ criteria = "safe-to-run"
 [[exemptions.derive_more-impl]]
 version = "2.1.1"
 criteria = "safe-to-run"
+
+[[exemptions.ds-arena]]
+version = "0.2.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.ds-mpmc]]
+version = "0.2.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.ds-ring]]
+version = "0.2.0"
+criteria = "safe-to-deploy"
 
 [[exemptions.equivalent]]
 version = "1.0.3"
@@ -252,12 +273,24 @@ criteria = "safe-to-run"
 version = "1.0.229"
 criteria = "safe-to-run"
 
+[[exemptions.serde]]
+version = "1.0.230"
+criteria = "safe-to-run"
+
 [[exemptions.serde_core]]
 version = "1.0.229"
 criteria = "safe-to-run"
 
+[[exemptions.serde_core]]
+version = "1.0.230"
+criteria = "safe-to-run"
+
 [[exemptions.serde_derive]]
 version = "1.0.229"
+criteria = "safe-to-run"
+
+[[exemptions.serde_derive]]
+version = "1.0.230"
 criteria = "safe-to-run"
 
 [[exemptions.serde_json]]
