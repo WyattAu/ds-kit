@@ -9,7 +9,7 @@ version = 2
 yanked = "deny"
 # Documented unmaintained-crate ignores (fleet pattern: targeted update first;
 # ignore with reason + tracking as last resort). Both advisories enter the
-# graph exclusively through `iai-callgrind` 0.14.2 (dev-dependency, iai bench
+# graph exclusively through `iai-callgrind` 0.16.1 (dev-dependency, iai bench
 # gate), which offers no replacement yet. Neither crate ships in the published
 # library — bench-harness-only. Revisit on the next iai-callgrind release.
 ignore = [

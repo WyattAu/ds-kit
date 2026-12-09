@@ -2,8 +2,10 @@
 #![allow(missing_docs)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::hint::black_box;
+
 use ds_mpmc::MpmcQueue;
-use iai_callgrind::{black_box, library_benchmark, library_benchmark_group, main};
+use iai_callgrind::{library_benchmark, library_benchmark_group, main};
 
 #[library_benchmark]
 fn bench_push_pop_roundtrip() -> Option<u64> {

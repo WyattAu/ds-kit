@@ -3,9 +3,11 @@
 #![allow(missing_docs)] // the group macro generates undocumented pub items; bench target only
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // benches assert start-state invariants
 
+use std::hint::black_box;
+
 use ds_ring::oracle::{OracleSampleRing, OracleSpsc};
 use ds_ring::{SampleRing, SpscRing};
-use iai_callgrind::{black_box, library_benchmark, library_benchmark_group, main};
+use iai_callgrind::{library_benchmark, library_benchmark_group, main};
 
 /// Bench capacity: large enough that setup dominates once, small enough to
 /// stay cache-friendly. Deterministic, no RNG.
@@ -57,13 +59,14 @@ fn bench_sample_ring_push_evict(mut ring: SampleRing<u64, CAP>) -> u64 {
 #[library_benchmark]
 #[benches::full(full_spsc_ring())]
 fn bench_spsc_push_pop(ring: SpscRing<u64, CAP>) -> u64 {
+    // A full ring hands the value straight back (the refusal path,
+    // lib.rs try_push contract): `Some(value)` is returned, not stored.
     assert_eq!(
         ring.try_push(black_box(1)),
-        None,
-        "pop keeps the ring below capacity"
+        Some(1),
+        "full ring refuses the push"
     );
-    ring.try_pop()
-        .expect("the value pushed one line ago is present")
+    ring.try_pop().expect("the oldest value is present")
 }
 
 #[library_benchmark]
@@ -76,10 +79,14 @@ fn bench_oracle_sample_ring_push_evict(mut ring: OracleSampleRing<u64, CAP>) -> 
 #[library_benchmark]
 #[benches::full(full_oracle_spsc_ring())]
 fn bench_oracle_spsc_push_pop(mut ring: OracleSpsc<u64>) -> u64 {
-    ring.push(black_box(1))
-        .expect("pop keeps the queue below capacity");
-    ring.pop()
-        .expect("the value pushed one line ago is present")
+    // Mirror of bench_spsc_push_pop: the oracle refuses with Err(value)
+    // when full, exactly as the real ring refuses with Some(value).
+    assert_eq!(
+        ring.push(black_box(1)),
+        Err(1),
+        "full oracle queue refuses the push"
+    );
+    ring.pop().expect("the oldest value is present")
 }
 
 library_benchmark_group!(

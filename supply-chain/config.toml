@@ -109,15 +109,15 @@ version = "0.17.2"
 criteria = "safe-to-run"
 
 [[exemptions.iai-callgrind]]
-version = "0.14.2"
+version = "0.16.1"
 criteria = "safe-to-run"
 
 [[exemptions.iai-callgrind-macros]]
-version = "0.5.1"
+version = "0.6.1"
 criteria = "safe-to-run"
 
 [[exemptions.iai-callgrind-runner]]
-version = "0.14.2"
+version = "0.16.1"
 criteria = "safe-to-run"
 
 [[exemptions.indexmap]]
