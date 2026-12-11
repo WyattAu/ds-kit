@@ -17,6 +17,7 @@ repository.workspace = true
 loom = { workspace = true }
 
 [dev-dependencies]
+alloc-kit = "=0.1.0"
 proptest.workspace = true
 iai-callgrind.workspace = true
 

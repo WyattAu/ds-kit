@@ -1,0 +1,4 @@
+# alloc budget: `name max_allocs=<n> max_live_bytes=<n>` per line
+# measured-first: committed at the measured value (a ceiling, not a
+# generous round-up). SpscRing<u64, 256> construction + one full lap.
+ds-ring-spsc-lap max_allocs=1 max_live_bytes=6144
