@@ -14,6 +14,9 @@ repository.workspace = true
 # because the library's cfg(loom) code paths import it directly, and a lib
 # unit compiled as a test dependency only sees its own [dependencies].
 # Outside those runs no cfg(loom) path is compiled and loom is never linked.
+# Target-gated: loom's `generator` dependency does not build on wasm
+# (and cfg(loom) runs are native-only anyway).
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
 loom = { workspace = true }
 
 [dev-dependencies]
