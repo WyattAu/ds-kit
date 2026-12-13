@@ -164,7 +164,7 @@ dependencies = [
 
 [[package]]
 name = "ds-arena"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bytemuck",
  "iai-callgrind",
@@ -173,7 +173,7 @@ dependencies = [
 
 [[package]]
 name = "ds-mpmc"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "iai-callgrind",
  "loom",
@@ -182,7 +182,7 @@ dependencies = [
 
 [[package]]
 name = "ds-ring"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "alloc-kit",
  "iai-callgrind",
