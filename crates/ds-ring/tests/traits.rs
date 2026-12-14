@@ -110,6 +110,8 @@ fn channel_fifo_full_and_wraparound() {
 
 /// Cross-thread throughput shape: one producer, one consumer, 100k values
 /// through a 1024-slot channel; the sum pins order-preserving handoff.
+// wasm32-wasip1 has no threads (io-lanes 2026-12-13): native-only.
+#[cfg(not(target_family = "wasm"))]
 #[test]
 fn channel_cross_thread_sum() {
     let (tx, rx) = ds_ring::channel::<u64, 1024>();

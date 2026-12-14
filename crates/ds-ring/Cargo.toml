@@ -21,6 +21,11 @@ loom = { workspace = true }
 
 [dev-dependencies]
 alloc-kit = "=0.1.0"
+
+# proptest pulls rusty-fork -> wait-timeout, which does not compile for wasm,
+# and iai-callgrind only ever runs natively (io-lanes 2026-12-13): native-only
+# test/bench dependencies; the plain test suites still run under wasmtime.
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 proptest.workspace = true
 iai-callgrind.workspace = true
 

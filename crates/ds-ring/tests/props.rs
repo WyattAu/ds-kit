@@ -1,5 +1,9 @@
 //! Differential properties: rings vs the forever-oracle.
 
+// proptest does not build for wasm (io-lanes 2026-12-13): the property
+// suite is native-only; traits/alloc-budget/loom-smoke still run under
+// wasmtime.
+#![cfg(not(target_family = "wasm"))]
 #![forbid(unsafe_code)]
 // Tests are not hot paths: they bridge value strategies and are allowed to
 // panic on failure. The lib target keeps every deny.
