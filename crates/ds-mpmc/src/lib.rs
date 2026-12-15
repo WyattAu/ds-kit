@@ -59,8 +59,13 @@ use loom::vec::Vec;
 pub struct MpmcQueue<T, const CAP: usize> {
     mask: usize,
     /// Producer cursor (slots claimed for write).
+    ///
+    /// Deliberately unpadded (CL-9): every producer CASes this one cursor,
+    /// so its cache line is already the contention point; separating it
+    /// from `tail` would move the line, not remove the sharing.
     head: SlotSeq,
-    /// Consumer cursor (slots claimed for read).
+    /// Consumer cursor (slots claimed for read). Same CL-9 reasoning as
+    /// `head`: all consumers contend on this cursor.
     tail: SlotSeq,
     slots: alloc::boxed::Box<[Slot<T>]>,
 }
