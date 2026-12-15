@@ -14,6 +14,12 @@ bytemuck = "1"
 proptest.workspace = true
 iai-callgrind.workspace = true
 
+# THP measurement harness (HUGEPAGES-STANDARD HP-8): `madvise` is the only
+# way to build the MADV_HUGEPAGE / MADV_NOHUGEPAGE control pair in-process.
+# Test-only; the library itself stays no_std and zero-unsafe.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "0.2"
+
 [[bench]]
 name = "iai"
 harness = false

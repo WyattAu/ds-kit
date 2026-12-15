@@ -76,3 +76,44 @@ needs it.
 All items not listed N/A apply at the T2 column of the measurement
 standard (MS-1 is this declaration; gating where the column marks G,
 advisory where it marks A).
+
+## Hugepage policy (HUGEPAGES-STANDARD, 2026-12-15)
+
+Workload class (HP-1): long-lived arena backing for pipeline payloads.
+
+THP advice is **not applicable** (HP-9), written down with its reasons:
+
+- Chunks are `Vec<u64>` allocations from the global allocator: the arena
+  owns no mapping to advise, and an arena over the global allocator
+  cannot advise a chunk it does not own.
+- The default chunk is 4 KiB (`DEFAULT_CHUNK`), below the 2 MiB THP size.
+- The crate is `no_std` and the workspace denies `unsafe_code`: there is
+  no syscall surface for `madvise` (hot path contract: no syscalls).
+
+HP-3 holds trivially: nothing depends on the host running THP `always`.
+
+Measurement instead (HP-8, `tests/thp.rs`, Linux only, skipped under
+Miri): host state, `VmFlags`/`AnonHugePages` from smaps, and the
+minor-fault delta between a `MADV_HUGEPAGE` arm and a `MADV_NOHUGEPAGE`
+control on a 64 MiB arena chunk in the same process run.
+`DS_ARENA_THP_CONTROL=none` drops the control advice (host default);
+`DS_ARENA_THP_ARM=control|treatment` runs one arm for per-arm TLB
+counters under `perf stat`.
+
+Host (2026-12-15, i5-9400F, kernel 7.3.8-1-cachyos):
+`enabled=[always] madvise never`; `defrag=always defer [defer+madvise]
+madvise never`; `hpage_pmd_size=2097152`; khugepaged enabled (default).
+
+| Reading | Control (`MADV_NOHUGEPAGE`) | Treatment (`MADV_HUGEPAGE`) |
+|---|---|---|
+| `VmFlags` | `... sd nh` | `... sd hg`, `AnonHugePages` 63488 KiB (31 x 2 MiB) |
+| minor faults, first touch of 64 MiB | 16384 | 542 (30x fewer) |
+| dTLB load mpki (`perf stat`, read pass) | 2.14 | 0.08 |
+
+The minor-fault count is the evidence; wall clock (about 14-20 ms vs
+4-6 ms) is feed-class visibility, not a verdict. 542 = 31 huge-page
+faults plus the base-page remainder outside the advised range
+(16384 = 64 MiB / 4 KiB exactly). One run under memory pressure
+measured 2075 treatment faults (28 huge pages) - THP allocation is
+best-effort, so the delta assertion only fires when `ht` is present and
+the test reports `hg` without `ht` as a finding instead of a pass.

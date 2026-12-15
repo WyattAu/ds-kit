@@ -21,6 +21,17 @@
 //! happens only through `alloc`'s chunk growth, always within budget.
 //! The oracle is a plain `Vec`-based model of the same region
 //! semantics.
+//!
+//! # Hugepage policy (HUGEPAGES-STANDARD)
+//!
+//! Chunks come from the global allocator (`Vec<u64>`), so the arena owns
+//! no mapping to advise: THP advice is not applicable (HP-9), and the
+//! default 4 KiB chunk is below the 2 MiB THP size anyway. The crate is
+//! `no_std` and the workspace denies `unsafe_code`, so it also has no
+//! syscall surface for `madvise`. The host is never assumed to run THP
+//! `always` (HP-3). The HP-8 measurement recipe (host state, `VmFlags`,
+//! minor-fault delta) runs in `tests/thp.rs`; results are recorded in
+//! `REQUIREMENTS.md`.
 
 #![no_std]
 

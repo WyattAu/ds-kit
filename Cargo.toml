@@ -15,7 +15,7 @@ repository = "https://github.com/WyattAu/ds-kit"
 [workspace.lints.rust]
 unsafe_code = "deny"
 missing_docs = "warn"
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)', 'cfg(kani)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)', 'cfg(kani)', 'cfg(miri)'] }
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
