@@ -20,13 +20,20 @@ concurrency:
 
 jobs:
   quality:
-    uses: WyattAu/engineering-standards/.github/workflows/rust-kit.yml@13ddb6cfd04b
+    uses: WyattAu/engineering-standards/.github/workflows/rust-kit.yml@57ab2e4bfd9d
     with:
       tier: a
       all-features: true
       miri: true
       iai: true
       machete: true
+      loom: true
+      # Loom target selections, one cargo test per line (rust-kit loom-args).
+      # ds-ring imports loom directly (no feature); ds-mpmc gates it behind
+      # the `loom` feature, which its [[test]] target requires.
+      loom-args: |
+        -p ds-ring --test loom_spsc
+        -p ds-mpmc --features loom --test loom_mpmc
       coverage-test-threads: "4"
   # Model-checking gate (A3): enforces the #[cfg(kani)] harnesses verified
   # locally per crates/*/REQUIREMENTS.md. The kani crate is not a normal
