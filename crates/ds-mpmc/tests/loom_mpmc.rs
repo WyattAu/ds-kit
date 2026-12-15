@@ -2,12 +2,16 @@
 //! consumers must never lose, duplicate, or reorder elements.
 //!
 //! Run on stable with:
-//! `cargo test -p ds-mpmc --features loom --test loom_mpmc`
+//! `RUSTFLAGS="--cfg loom" cargo test -p ds-mpmc --features loom --test loom_mpmc`
 //!
-//! The model keeps the item count tiny (2 producers x 1 item, 1
-//! consumer draining) so the CAS-retry loops stay within loom's
-//! exploration budget. `Arc` is loom's modeled arc under the cfg swap
-//! in the crate.
+//! Exploration is deliberately bounded (the ds-ring lesson): the queue's
+//! CAS retry loops are branches to loom, and unbounded retry counts blow
+//! the state space up until the model never finishes, which is a vacuous
+//! gate. Threads run short op counts, and `preemption_bound` keeps the
+//! interleavings that can expose a protocol bug (a lost Release/Acquire
+//! edge needs one or two preemptions) while `max_branches` fails loud
+//! instead of running forever. `Arc` is loom's modeled arc under the cfg
+//! swap in the crate.
 
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -15,49 +19,36 @@
 #[cfg(loom)]
 mod model {
     use ds_mpmc::MpmcQueue;
+    use loom::model::Builder;
     use loom::sync::Arc;
     use loom::thread;
 
+    /// Bounded harness: explore every interleaving with at most
+    /// `preemptions` preemptions and a hard branch budget. The budget
+    /// turning over is a loud failure, never a silent pass.
+    fn check_with(preemptions: usize, f: impl Fn() + Sync + Send + 'static) {
+        let mut builder = Builder::new();
+        builder.preemption_bound = Some(preemptions);
+        builder.max_branches = 1_000_000;
+        builder.check(f);
+    }
+
     /// Two producers each push one distinct value; the single consumer
-    /// drains both. Every interleaving must deliver exactly {10, 20}
-    /// once each (no loss, no duplication).
+    /// drains what got published. Every interleaving must account for
+    /// exactly {10, 20} once each (no loss, no duplication).
     #[test]
     fn two_producers_one_consumer_no_loss_no_dup() {
-        loom::model(|| {
+        check_with(3, || {
             let queue = Arc::new(MpmcQueue::<u64, 2>::new());
             let p1 = Arc::clone(&queue);
             let p2 = Arc::clone(&queue);
             let c = Arc::clone(&queue);
 
-            let t1 = thread::spawn(move || {
-                let mut pending = Some(10u64);
-                for _ in 0..8 {
-                    match pending.take() {
-                        None => break,
-                        Some(v) => match p1.try_push(v) {
-                            None => break,
-                            Some(back) => pending = Some(back),
-                        },
-                    }
-                }
-                pending
-            });
-            let t2 = thread::spawn(move || {
-                let mut pending = Some(20u64);
-                for _ in 0..8 {
-                    match pending.take() {
-                        None => break,
-                        Some(v) => match p2.try_push(v) {
-                            None => break,
-                            Some(back) => pending = Some(back),
-                        },
-                    }
-                }
-                pending
-            });
+            let t1 = thread::spawn(move || p1.try_push(10));
+            let t2 = thread::spawn(move || p2.try_push(20));
             let consumer = thread::spawn(move || {
                 let mut got = Vec::new();
-                for _ in 0..8 {
+                for _ in 0..2 {
                     if let Some(v) = c.try_pop() {
                         got.push(v);
                     }
@@ -65,18 +56,15 @@ mod model {
                 got
             });
 
-            let pend1 = t1.join().expect("producer 1");
-            let pend2 = t2.join().expect("producer 2");
+            let back1 = t1.join().expect("producer 1");
+            let back2 = t2.join().expect("producer 2");
             let mut received = consumer.join().expect("consumer");
-            // single-threaded finisher: values that came back are
-            // re-offered until accepted (the queue is non-full whenever
-            // a pop has drained it, so each pass makes progress)
-            for value in [pend1, pend2].into_iter().flatten() {
-                while queue.try_push(value).is_some() {
-                    if let Some(older) = queue.try_pop() {
-                        received.push(older);
-                    }
-                }
+            // single-threaded finisher: CAP == 2 and only two values
+            // exist, so after the joins every handed-back value is
+            // accepted (a full queue is impossible: at most one value is
+            // still queued when the other is re-offered)
+            for value in [back1, back2].into_iter().flatten() {
+                assert_eq!(queue.try_push(value), None, "post-join push");
             }
             while let Some(v) = queue.try_pop() {
                 received.push(v);
@@ -87,11 +75,12 @@ mod model {
         });
     }
 
-    /// A consumer parked on empty is woken by a producer's push: the
-    /// value it receives must be the pushed one.
+    /// A pop that races a push must observe the protocol's guarantee:
+    /// either it takes the pushed value, or it ran first and the value
+    /// is still queued afterwards (the joins order both outcomes).
     #[test]
     fn consumer_wakes_on_push() {
-        loom::model(|| {
+        check_with(3, || {
             let queue = Arc::new(MpmcQueue::<u32, 2>::new());
             let producer = Arc::clone(&queue);
             let consumer = Arc::clone(&queue);
@@ -104,12 +93,13 @@ mod model {
             p.join().expect("producer");
             match popped {
                 None => {
-                    // the pop lost the race to the push (still empty at
-                    // check time): acceptable, the queue must be empty
-                    assert!(queue.is_empty(), "lost race leaves it empty");
+                    // the pop lost the race to the push: the value is
+                    // still in the queue, never dropped
+                    assert_eq!(queue.try_pop(), Some(7), "value still queued");
                 }
                 Some(v) => assert_eq!(v, 7, "the pushed value"),
             }
+            assert!(queue.is_empty(), "queue fully drained");
         });
     }
 

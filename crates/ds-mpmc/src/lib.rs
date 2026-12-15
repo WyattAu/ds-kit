@@ -46,10 +46,11 @@ mod waker_swap {
 }
 use waker_swap::{Ordering, SlotSeq};
 
-#[cfg(not(loom))]
+// loom has no modeled Vec (and does not need one): the slot array is
+// built once at construction and never resized, so the Vec is only an
+// untracked container. The modeled state is the loom atomics inside
+// each Slot, which loom tracks regardless of the container.
 use alloc::vec::Vec;
-#[cfg(loom)]
-use loom::vec::Vec;
 
 /// A bounded MPMC queue: `CAP` slots, any number of producers and
 /// consumers.
@@ -181,6 +182,7 @@ impl<T, const CAP: usize> MpmcQueue<T, CAP> {
     /// Consumer side: pop the oldest value, or `None` when empty.
     /// Lock-free; never blocks, allocates, or panics.
     // Same documented Vyukov lap-comparison waivers as try_push.
+    #[must_use]
     #[allow(
         clippy::cast_possible_wrap,
         clippy::single_match_else,
