@@ -27,6 +27,9 @@
 //!
 //! Hot path contract: no panics, no allocation after construction, no
 //! syscalls.
+//!
+//! Besides the queue, the crate ships [`ShardedCounter`]: a padded
+//! multi-writer counter whose shards are summed on read.
 
 #![no_std]
 
@@ -44,7 +47,7 @@ mod waker_swap {
     pub use loom::sync::atomic::{AtomicUsize, Ordering};
     pub type SlotSeq = AtomicUsize;
 }
-use waker_swap::{Ordering, SlotSeq};
+use waker_swap::{AtomicUsize, Ordering, SlotSeq};
 
 // loom has no modeled Vec (and does not need one): the slot array is
 // built once at construction and never resized, so the Vec is only an
@@ -346,6 +349,84 @@ impl<T, const CAP: usize> fmt::Debug for MpmcQueue<T, CAP> {
 }
 
 impl<T, const CAP: usize> Default for MpmcQueue<T, CAP> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// A padded multi-writer counter: one cache line per shard, summed on
+/// read.
+///
+/// Writers pass a stable id (worker index, thread index) and land on
+/// shard `id & (SHARDS - 1)`: writers on different shards never touch
+/// the same cache line, where a single shared atomic would ping-pong
+/// that line between cores. Reads aggregate the shards with `Relaxed`
+/// loads, so `get` is approximate while writers run and exact once
+/// they are quiesced.
+///
+/// `SHARDS` must be a power of two (compile-time refusal, mirroring the
+/// queue capacity rule). Construction allocates nothing: the shards are
+/// inline, each padded to its own cache line.
+///
+/// ```
+/// use ds_mpmc::ShardedCounter;
+///
+/// let counter = ShardedCounter::<4>::new();
+/// counter.add(0, 1); // writer 0
+/// counter.add(1, 2); // writer 1
+/// assert_eq!(counter.get(), 3);
+/// ```
+pub struct ShardedCounter<const SHARDS: usize> {
+    shards: [PaddedCounter; SHARDS],
+}
+
+/// One counter shard, alone on its cache line.
+#[repr(align(64))]
+struct PaddedCounter(AtomicUsize);
+
+impl PaddedCounter {
+    fn new() -> Self {
+        Self(AtomicUsize::new(0))
+    }
+}
+
+impl<const SHARDS: usize> ShardedCounter<SHARDS> {
+    /// New zeroed counter with `SHARDS` padded shards. Compile-time
+    /// refusal of zero or non-power-of-two shard counts (the shard
+    /// mask requires one).
+    #[must_use]
+    pub fn new() -> Self {
+        const {
+            assert!(
+                SHARDS.is_power_of_two(),
+                "ShardedCounter shard count must be a power of two"
+            );
+        }
+        Self {
+            shards: core::array::from_fn(|_| PaddedCounter::new()),
+        }
+    }
+
+    /// Add `delta` to `shard`'s counter (`shard` is masked, so any id
+    /// is valid). Never blocks, allocates, or panics.
+    pub fn add(&self, shard: usize, delta: usize) {
+        // mask keeps the index in range; get() is nonetheless checked
+        if let Some(counter) = self.shards.get(shard & (SHARDS - 1)) {
+            let _prev = counter.0.fetch_add(delta, Ordering::Relaxed);
+        }
+    }
+
+    /// Sum of all shards (`Relaxed` snapshot: a hint while writers
+    /// run, exact once quiesced).
+    #[must_use]
+    pub fn get(&self) -> usize {
+        self.shards.iter().fold(0, |sum, shard| {
+            sum.wrapping_add(shard.0.load(Ordering::Relaxed))
+        })
+    }
+}
+
+impl<const SHARDS: usize> Default for ShardedCounter<SHARDS> {
     fn default() -> Self {
         Self::new()
     }

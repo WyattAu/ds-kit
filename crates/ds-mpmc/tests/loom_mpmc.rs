@@ -18,7 +18,7 @@
 
 #[cfg(loom)]
 mod model {
-    use ds_mpmc::MpmcQueue;
+    use ds_mpmc::{MpmcQueue, ShardedCounter};
     use loom::model::Builder;
     use loom::sync::Arc;
     use loom::thread;
@@ -115,6 +115,28 @@ mod model {
             assert_eq!(queue.try_pop(), Some(1));
             assert_eq!(queue.try_pop(), Some(2));
             assert_eq!(queue.try_pop(), None);
+        });
+    }
+
+    /// The sharded counter under arbitrary interleavings: every add is
+    /// accounted for exactly once, whether writers share a shard or not.
+    #[test]
+    fn sharded_counter_never_loses_an_add() {
+        check_with(2, || {
+            let counter = Arc::new(ShardedCounter::<4>::new());
+            let a = Arc::clone(&counter);
+            let b = Arc::clone(&counter);
+            let t1 = thread::spawn(move || {
+                a.add(0, 1); // shared shard
+                a.add(1, 2); // own shard
+            });
+            let t2 = thread::spawn(move || {
+                b.add(0, 1); // shared shard
+                b.add(3, 4); // own shard
+            });
+            t1.join().expect("writer 1");
+            t2.join().expect("writer 2");
+            assert_eq!(counter.get(), 8, "1 + 2 + 1 + 4");
         });
     }
 }

@@ -56,6 +56,18 @@ convincingly than the loom model at CAP = 2. Claim a Lean tier only
 if a cross-crate theorem about queue composition (e.g. pipeline
 stage capacity products) needs it.
 
+## Sharded counter (`ShardedCounter`)
+
+The padded multi-writer counter is a relaxed-atomic structure:
+`add` is `fetch_add(Relaxed)` on a per-shard word (one cache line
+each), `get` sums the shards with `Relaxed` loads. Correctness under
+interleavings is loom-checked in `tests/loom_mpmc.rs` (every add
+accounted exactly once, shared and private shards); the threaded sum
+test is `tests/counter.rs`. The sharding win is measured, not
+asserted: `examples/shard_counter_probe.rs` feeds the K2 section of
+`docs/contention-evidence.md` (one `AtomicU64` vs padded shards under
+2-4 threads, HITM plus cycles).
+
 ## Measurement tier
 
 | Crate | Tier | Why | MS items N/A |

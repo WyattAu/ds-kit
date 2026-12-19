@@ -36,3 +36,57 @@ modes; HITM counts are the primary signal, cycles secondary.
 Without `perf c2c` per-line attribution, the HITM split between
 cursor line and slot lines is inferred from the mode delta, not
 observed per address.
+
+## K2 append (2026-12-19): cold-path outlining and sharded counters
+
+Hand-appended by the K2 perf lane; the c2c.sh-generated section above is
+untouched. Host: i5-9400F, 6 cores, `taskset`-pinned windows.
+`perf_event_paranoid` is 2, so HITM is again
+`perf stat -e mem_load_l3_hit_retired.xsnp_hitm`.
+
+### Cold-path outlining (#6)
+
+Method: iai-callgrind instruction counts, the deterministic decision
+metric (ADR-0022). In ds-mpmc the contended/full/empty retry loop of
+`try_push`/`try_pop` moved behind `#[cold] #[inline(never)]` helpers. In
+ds-ring the full return of `try_push` and the empty return of `try_pop`
+were outlined one at a time and measured.
+
+| crate / bench | before | after |
+| --- | --- | --- |
+| ds-mpmc `bench_push_pop_roundtrip` | 298 | 292 (-2.0%) |
+| ds-ring `bench_spsc_push_pop`, full return outlined | 166 | 166 |
+| ds-ring `bench_spsc_push_pop`, empty return outlined | 166 | 166 |
+
+Adopted only for ds-mpmc: the SPSC ring has no contended CAS path, and
+outlining a return does not change iai's instruction count (a win is a
+decrease, so no ds-ring change was kept).
+
+### Sharded counters (#21)
+
+Probe: `crates/ds-mpmc/examples/shard_counter_probe.rs`, one shared
+`AtomicU64` (`single`) vs 4 padded shards (`sharded`, worker `w` on shard
+`w % 4`, aggregated on read). 5,000,000 `fetch_add(Relaxed)` per worker,
+7 reps, median, `taskset -c 2,3[,4[,5]]`.
+
+| threads | mode | median cycles | median HITM | median instructions |
+| --- | --- | --- | --- | --- |
+| 2 | single | 182550874 | 5 | 12854750 |
+| 2 | sharded | 181910832 | 1 | 12854991 |
+| 3 | single | 910580793 | 4183721 | 19114843 |
+| 3 | sharded | 272860262 | 5 | 19113975 |
+| 4 | single | 3991529288 | 14649085 | 25377697 |
+| 4 | sharded | 362581885 | 11 | 25373295 |
+
+Instructions are equal within a thread count (same work), so the cycle
+delta is coherence traffic: 3.3x at 3 threads and 11x at 4 threads.
+`xsnp_hitm` undercounts locked-op RFO traffic, so it corroborates rather
+than decides; cycles are the primary signal here and both agree in
+direction. At 2 threads the workers were mostly co-scheduled on one core
+(HITM ~0 and ~182M cycles on 6 of 7 single-counter runs; the one spread
+run measured 895051166 cycles and 4670629 HITM), so 2 threads is
+inconclusive, not a no-win.
+
+Adopted: `ShardedCounter<SHARDS>` in ds-mpmc: padded `AtomicUsize`
+shards, `add(shard, delta)` masked to a power-of-two shard count, and
+`get()` summing the shards with Relaxed loads.

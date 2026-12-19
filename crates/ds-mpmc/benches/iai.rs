@@ -4,7 +4,7 @@
 
 use std::hint::black_box;
 
-use ds_mpmc::MpmcQueue;
+use ds_mpmc::{MpmcQueue, ShardedCounter};
 use iai_callgrind::{library_benchmark, library_benchmark_group, main};
 
 #[library_benchmark]
@@ -15,8 +15,15 @@ fn bench_push_pop_roundtrip() -> Option<u64> {
     q.try_pop()
 }
 
+#[library_benchmark]
+fn bench_sharded_counter_add() -> usize {
+    let counter = ShardedCounter::<4>::new();
+    counter.add(black_box(1), black_box(1));
+    counter.get()
+}
+
 library_benchmark_group!(
     name = bench_mpmc;
-    benchmarks = bench_push_pop_roundtrip
+    benchmarks = bench_push_pop_roundtrip, bench_sharded_counter_add
 );
 main!(library_benchmark_groups = bench_mpmc);
