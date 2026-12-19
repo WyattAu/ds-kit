@@ -129,21 +129,73 @@ impl<T, const CAP: usize> MpmcQueue<T, CAP> {
         clippy::indexing_slicing
     )]
     pub fn try_push(&self, value: T) -> Option<T> {
+        let pos = self.head.load(Ordering::Relaxed);
+        // indexing_slicing: pos & mask < CAP by construction
+        #[allow(clippy::indexing_slicing)]
+        let slot = &self.slots[pos & self.mask];
+        // Acquire pairs with the consumer's Release store of
+        // pos + CAP: the slot is reusable exactly when its
+        // sequence has advanced one full lap past our position.
+        let seq = slot.sequence.load(Ordering::Acquire);
+        let diff = seq.wrapping_sub(pos) as isize;
+        match diff {
+            // claimable this lap
+            0 => {
+                // CAS the cursor: this producer wins the slot, the
+                // others retry at the new position.
+                if self
+                    .head
+                    .compare_exchange_weak(
+                        pos,
+                        pos.wrapping_add(1),
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    )
+                    .is_ok()
+                {
+                    // SAFETY: the cursor CAS made this producer the
+                    // exclusive owner of the slot for position `pos`
+                    // (the sequence still reads `pos`, so no other
+                    // thread can claim or read it).
+                    #[allow(unsafe_code)]
+                    unsafe {
+                        *slot.value.get() = Some(value);
+                    }
+                    // Release publishes the payload to the consumer's
+                    // Acquire sequence load.
+                    slot.sequence.store(pos.wrapping_add(1), Ordering::Release);
+                    return None;
+                }
+                // CAS lost to a peer producer: the contended retry is
+                // outlined (cold-path outlining #6).
+                self.try_push_contended(value)
+            }
+            // negative = the slot has not advanced to our lap: full
+            d if d < 0 => Some(value),
+            // another producer already claimed past us
+            _ => self.try_push_contended(value),
+        }
+    }
+
+    /// Contended/full retry loop for [`try_push`](Self::try_push), kept
+    /// out of line: a queue that is not full and not fought over never
+    /// executes a single instruction of it.
+    #[cold]
+    #[inline(never)]
+    #[allow(
+        clippy::cast_possible_wrap,
+        clippy::single_match_else,
+        clippy::indexing_slicing
+    )]
+    fn try_push_contended(&self, value: T) -> Option<T> {
         let mut pos = self.head.load(Ordering::Relaxed);
         loop {
             // indexing_slicing: pos & mask < CAP by construction
-            #[allow(clippy::indexing_slicing)]
             let slot = &self.slots[pos & self.mask];
-            // Acquire pairs with the consumer's Release store of
-            // pos + CAP: the slot is reusable exactly when its
-            // sequence has advanced one full lap past our position.
             let seq = slot.sequence.load(Ordering::Acquire);
             let diff = seq.wrapping_sub(pos) as isize;
             match diff {
-                // claimable this lap
                 0 => {
-                    // CAS the cursor: this producer wins the slot, the
-                    // others retry at the new position.
                     if self
                         .head
                         .compare_exchange_weak(
@@ -155,25 +207,17 @@ impl<T, const CAP: usize> MpmcQueue<T, CAP> {
                         .is_ok()
                     {
                         // SAFETY: the cursor CAS made this producer the
-                        // exclusive owner of the slot for position `pos`
-                        // (the sequence still reads `pos`, so no other
-                        // thread can claim or read it).
+                        // exclusive owner of the slot for position `pos`.
                         #[allow(unsafe_code)]
                         unsafe {
                             *slot.value.get() = Some(value);
                         }
-                        // Release publishes the payload to the consumer's
-                        // Acquire sequence load.
                         slot.sequence.store(pos.wrapping_add(1), Ordering::Release);
                         return None;
                     }
-                    // CAS lost to a peer producer: retry at the fresh
-                    // cursor
                     pos = self.head.load(Ordering::Relaxed);
                 }
-                // negative = the slot has not advanced to our lap: full
                 d if d < 0 => return Some(value),
-                // another producer already claimed past us
                 _ => pos = self.head.load(Ordering::Relaxed),
             }
         }
@@ -189,18 +233,66 @@ impl<T, const CAP: usize> MpmcQueue<T, CAP> {
         clippy::indexing_slicing
     )]
     pub fn try_pop(&self) -> Option<T> {
+        let pos = self.tail.load(Ordering::Relaxed);
+        // indexing_slicing: pos & mask < CAP by construction
+        #[allow(clippy::indexing_slicing)]
+        let slot = &self.slots[pos & self.mask];
+        // Acquire pairs with the producer's Release store of
+        // pos + 1: the payload is fully visible when the sequence
+        // reads pos + 1.
+        let seq = slot.sequence.load(Ordering::Acquire);
+        let diff = seq.wrapping_sub(pos.wrapping_add(1)) as isize;
+        match diff {
+            // published this lap: claimable
+            0 => {
+                if self
+                    .tail
+                    .compare_exchange_weak(
+                        pos,
+                        pos.wrapping_add(1),
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    )
+                    .is_ok()
+                {
+                    // SAFETY: the cursor CAS made this consumer the
+                    // exclusive owner of the published payload at
+                    // position `pos`.
+                    #[allow(unsafe_code)]
+                    let value = unsafe { (*slot.value.get()).take() };
+                    // Release marks the slot reusable one lap later.
+                    slot.sequence
+                        .store(pos.wrapping_add(CAP), Ordering::Release);
+                    return value;
+                }
+                // CAS lost to a peer consumer: contended retry is
+                // outlined (cold-path outlining #6).
+                self.try_pop_contended()
+            }
+            // negative = not published on this lap: empty
+            d if d < 0 => None,
+            // another consumer already claimed past us
+            _ => self.try_pop_contended(),
+        }
+    }
+
+    /// Contended/empty retry loop for [`try_pop`](Self::try_pop), kept
+    /// out of line so the uncontended pop stays a straight line.
+    #[cold]
+    #[inline(never)]
+    #[allow(
+        clippy::cast_possible_wrap,
+        clippy::single_match_else,
+        clippy::indexing_slicing
+    )]
+    fn try_pop_contended(&self) -> Option<T> {
         let mut pos = self.tail.load(Ordering::Relaxed);
         loop {
             // indexing_slicing: pos & mask < CAP by construction
-            #[allow(clippy::indexing_slicing)]
             let slot = &self.slots[pos & self.mask];
-            // Acquire pairs with the producer's Release store of
-            // pos + 1: the payload is fully visible when the sequence
-            // reads pos + 1.
             let seq = slot.sequence.load(Ordering::Acquire);
             let diff = seq.wrapping_sub(pos.wrapping_add(1)) as isize;
             match diff {
-                // published this lap: claimable
                 0 => {
                     if self
                         .tail
@@ -213,22 +305,16 @@ impl<T, const CAP: usize> MpmcQueue<T, CAP> {
                         .is_ok()
                     {
                         // SAFETY: the cursor CAS made this consumer the
-                        // exclusive owner of the published payload at
-                        // position `pos`.
+                        // exclusive owner of the published payload.
                         #[allow(unsafe_code)]
                         let value = unsafe { (*slot.value.get()).take() };
-                        // Release marks the slot reusable one lap later.
                         slot.sequence
                             .store(pos.wrapping_add(CAP), Ordering::Release);
                         return value;
                     }
-                    // CAS lost to a peer consumer: retry at the fresh
-                    // cursor
                     pos = self.tail.load(Ordering::Relaxed);
                 }
-                // negative = not published on this lap: empty
                 d if d < 0 => return None,
-                // another consumer already claimed past us
                 _ => pos = self.tail.load(Ordering::Relaxed),
             }
         }
